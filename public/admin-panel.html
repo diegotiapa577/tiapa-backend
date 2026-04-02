@@ -931,16 +931,21 @@
           <div>
             <label>
               <input type="checkbox" id="modo-gauss-activo">
-              <strong>Sistema Gauss</strong> (Tendencia-3m-5m-30-1h)
+              <strong>Sistema Gauss</strong> 
             </label>
           </div>
           <div style="margin-top:6px;">
             <label><input type="radio" name="modo-gauss" value="auto" checked> Automático</label>
             <label style="margin-left:12px;"><input type="radio" name="modo-gauss" value="manual"> Manual</label>
-          </div>
-          <button id="btn-abrir-gauss" style="display:none;">Abrir Orden Gauss</button>
-          <button id="btn-cerrar-gauss" style="display:none; margin-top:6px;" class="btn btn-outline">CloseOperation
-            Gauss</button>
+            </div>
+            <button id="btn-abrir-gauss" style="display:none;">Abrir Orden Gauss</button>
+            <!-- ✅ NUEVO: Botón de cancelación -->
+            <button id="btn-cancelar-gauss"
+              style="display:none; margin-top:6px; background:#f44336; color:white; border:none; padding:5px 10px; border-radius:3px;">
+              🚫 Cancelar Apertura
+            </button>
+            <button id="btn-cerrar-gauss" style="display:none; margin-top:6px;" class="btn btn-outline">CloseOperation
+              Gauss</button>
               <label>
         <input type="checkbox" id="gauss-notif-telegram">
         Notificar estado por Telegram (cada 10 min)
@@ -952,7 +957,10 @@
 <button onclick="forzarDireccion('BAJADA')">📉 Forzar BAJADA</button>
 <button onclick="forzarDireccion(null)">🤖 IA Normal</button>
 
-
+<label>
+  <input type="checkbox" id="cierre-por-inversion-ia">
+  Cerrar posición si la IA invierte su dirección
+</label>
 
       <!-- 🔹 MODO MERCADO -->
       <div style="margin-top: 12px; padding: 8px; background:#1e2a38; border-radius:6px; border: 1px solid #3a5b7c;  ">
@@ -1223,7 +1231,7 @@
       <div class="chart-container">
         <div id="chart"></div>
       </div>
-   <!-- En tu android-panel.html o admin-panel.html -->
+   <!-- En tu android-panel.html o admin-panel.html 
 <div id="tradingview_chart" style="width:100%; height:400px;"></div>
 
 <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
@@ -1232,7 +1240,7 @@ new TradingView.widget({
     "autosize": true,
     "symbol": "BINANCE:SOLUSDT",
     "interval": "30",  // timeframe 30m
-    "timezone": "Etc/UTC",
+    "timezone": "Etc/GMT+4",
     "theme": "dark",
     "style": "1",
     "toolbar_bg": "#131722",
@@ -1251,7 +1259,7 @@ new TradingView.widget({
 });
 </script>
    
-
+-->
 
 <!-- ===== GRILLA DE 4 MÓDULOS ===== -->
 <div class="grid-modulos">
@@ -1396,6 +1404,7 @@ new TradingView.widget({
       </select>
     </div>
 
+ 
     <div class="param-row">
       <label>Velas Entrenamiento:</label>
       <input type="number" id="param-velas" min="0" max="15000" step="1000" value="12000">
@@ -1403,7 +1412,12 @@ new TradingView.widget({
 
     <div class="param-row">
       <label>Confianza Mínima (%):</label>
-      <input type="number" id="param-confianza" min="0" max="100" step="1" value="60">
+      <input type="number" id="param-confianza" min="0" max="1" step="0.1" value="0.70">
+    </div>
+
+     <div class="param-row">
+      <label>Confianza STOP (%):</label>
+      <input type="number" id="param-confianza-Stop" min="0" max="1" step="0.1" value="0.60">
     </div>
 
     <div class="param-row">
@@ -1418,17 +1432,56 @@ new TradingView.widget({
 
     <div class="param-row">
       <label>Umbral Reanclaje (%):</label>
-      <input type="number" id="param-reanclaje" min="0.1" max="10" step="0.1" value="3.0">
+      <input type="number" id="param-reanclaje" min="0.1" max="10" step="0.1" value="0.015">
     </div>
 
     <div class="param-row">
       <label>Ema50-Ema20/Ema50 :</label>
-      <input type="number" id="param-ema20ema50" min="0.0001" max="0.01" step="0.0001" value="0.005">
+      <input type="range" id="param-ema20ema50" min="0.0001" max="0.01" step="0.0001" value="0.005">
     </div>
  <div class="param-row">
       <label>Ema50-Ema20/Ema50Ag :</label>
-      <input type="number" id="param-ema20ema50Ag" min="0.0001" max="0.01" step="0.0001" value="0.005">
+      <input type="range" id="param-ema20ema50Ag" min="0.0001" max="0.01" step="0.0001" value="0.005">
     </div>
+
+   <!-- En tu formulario de parámetros -->
+    <div class="param-row">
+      <label>Cantidad de Velas:</label>
+      <input type="number" id="cantidad-velas" min="10" max="200" step="5" value="55">
+    </div>
+    <div class="param-row">
+      <label>obv_Divisor:</label>
+      <input type="number" id="obv_Divisor" min="1000" max="100000000000" step="1000" value="100000000">
+    </div>
+    <div class="param-row">
+      <label>oi_Divisor:</label>
+      <input type="number" id="oi_Divisor" min="1000" max="1000000000" step="1000" value="100000000">
+    </div>
+    <div class="param-row">
+      <label>rsi_Divisor:</label>
+      <input type="number" id="rsi_Divisor" min="10" max="1000" step="10" value="100">
+    </div>
+     <div class="param-row">
+      <label>posicion_bb_Divisor:</label>
+      <input type="number" id="posicion_bb_Divisor" min="1" max="10" step="0.1" value="1">
+    </div>
+
+    <div class="param-row">
+      <label>velas_Futuras:</label>
+      <input type="number" id="velas_Futuras" min="1" max="5" step="1" value="3">
+    </div>
+  <div class="param-row">
+  <label>Sensibilidad EMA (k):</label>
+  <input type="range" id="param-k-ema" min="30" max="100" step="5" value="60">
+   </div>
+
+   <div class="param-row">
+  <label>
+    <input type="checkbox" id="param-requiere-cruce-ema" checked>
+    Requiere cruce EMA para entrada
+  </label>
+  <small>(Desactivar = entrada temprana con IA+ADX)</small>
+  </div>
 
     <div class="param-row" style="align-items: flex-start;">
       <label>Cierre por Agotamiento:</label>
@@ -1437,6 +1490,7 @@ new TradingView.widget({
         <span style="font-size: 0.85em; color: #888;">(Desactivado en Scalping)</span>
       </div>
     </div>
+   
 
     <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px; justify-content: center;">
       <button onclick="guardarParametros()" class="btn-guardar">💾 Guardar</button>

@@ -1,14 +1,18 @@
 // === CONFIGURACIÓN GLOBAL ===
-const IS_TESTNET = true; // Cambia a false en Mainnet
+const IS_TESTNET = false; // Cambia a false en Mainnet
 let ws = null; // ← Declárala aquí
 const MAX_VELAS_HISTORICAS = 10;
 let historialVelas = []; // ← Guarda las velas cerradas completas
+// ... más adelante, cuando se cargan las velas:
+let nuevasVelas = historialVelas ;
+
+window.historialVelas = historialVelas; // ← AÑADE ESTA LÍNEA
 let precios = [], modelo = null;
 let chart = null;
 let dataSeries = null;
 let capitalInicial = 200, capitalActual = 200;
 let operaciones = [], ultimoPrecio = 0, streamingInterval = null;
-window.simboloActual = 'SOLUSDT'; // o el que quieras por defecto
+//window.simboloActual = 'SOLUSDT'; // o el que quieras por defecto
 let symbolInfo = null;
 let lineaPE = null, lineaTP = null, lineaSL = null; // ✅ Líneas de PE/TP/SL
 let autoTrading = false;      // <-- Debe existir
@@ -31,14 +35,17 @@ let streamingActivo = false; // ← Evita múltiples conexiones
 // ✅ Para contar velas cerradas
 // Al inicio de tu archivo principal
 let posicionActual = null;
-
+// ✅ Al inicio de script.js
+let obvValues = [];  // array persistente
 let velasCerradas = 0;
 // Variables globales para las nuevas líneas (agrega al inicio de tu script)
 let lineaPE_Reanclaje = null;
 let lineaTP_Reanclaje = null; 
 let lineaSL_Reanclaje = null;
-
-
+window.histogramaAnterior = window.histogramaAnterior || 0;
+// Variables para monitoreo continuo
+let INTERVALO_CIERRE_REAL = null;
+historialVelas = nuevasVelas;
 
 // Control manual de dirección IA
 let DIRECCION_MANUAL = '_'; // null = IA normal, 'SUBIDA' o 'BAJADA' = manual
@@ -60,20 +67,38 @@ window.tradingActivo = false;
 // ===== CONTROL DE REFRESCO AUTOMÁTICO DE POSICIONES (UI) =====
 let intervaloActualizacionPosiciones = null;
 
+// Al cargar la UI
+window.cierrePorInversionIA_Activo = document.getElementById('cierre-por-inversion-ia')?.checked || false;
+
+// Si el checkbox cambia
+document.getElementById('cierre-por-inversion-ia')?.addEventListener('change', (e) => {
+  window.cierrePorInversionIA_Activo = e.target.checked;
+});
+
+
 
 
 // Variables globales
 let PARAMETROS = {
   modo: 'normal',
   timeframe: '1m',
+   confianzaMinimaStop : 0.54,
   velasEntrenamiento: 12000,
   confianzaMinima: 0.60,
-  adxMinimo: 25,
+    adxMinimo: 25,
   atrMinimo: 0.5,
   umbralReanclaje: 3.0,
   emaEma50Minimo:0.005,
+   emaEma50MinimoAg:0.001,
   cierreAgotamiento: true,
-  tp: 6.0,
+  cantidadVelas: 55, // ← Nuevo parámetro
+  obvDivisor: 1000000000,
+    oiDivisor: 10000000,
+  rsiDivisor:100,
+  posicionbbDivisor:1.0,
+  velasFuturas : 3,
+  kema20 : 80,
+  tp: 6.0,  
   sl: 3.0
 };
 
@@ -82,26 +107,44 @@ const PRESETS = {
   normal: {
     modo: 'normal',
     timeframe: '1m',
+     confianzaMinimaStop : 0.54,
     velasEntrenamiento: 12000,
     confianzaMinima: 0.60,
-    adxMinimo: 25,
+     adxMinimo: 25,
     atrMinimo: 0.5,
     umbralReanclaje: 3.0,
     emaEma50Minimo:0.005,
+     emaEma50MinimoAg:0.001,
     cierreAgotamiento: true,
-    tp: 6.0,
+    cantidadVelas: 55, // ← Nuevo parámetro
+     obvDivisor: 1000000000,
+    oiDivisor: 10000000,
+    rsiDivisor: 100,
+    posicionbbDivisor:1.0,
+    velasFuturas : 3,
+    kema20 : 80,
+      tp: 6.0,
     sl: 3.0
   },
   scalping: {
     modo: 'scalping',
     timeframe: '1m',
+    confianzaMinimaStop : 0.54,
     velasEntrenamiento: 12000,
     confianzaMinima: 0.55,
     adxMinimo: 20,
     atrMinimo: 0.3,
     umbralReanclaje: 0.1,
     emaEma50Minimo:0.005,
+     emaEma50MinimoAg:0.001,
     cierreAgotamiento: false,
+    cantidadVelas: 55, // ← Nuevo parámetro
+     obvDivisor: 1000000000,
+    oiDivisor: 10000000,
+    rsiDivisor: 100,
+    posicionbbDivisor: 1.0,
+    velasFuturas: 3,
+    kema20 : 80,
     tp: 1.0,
     sl: 0.5
   }
@@ -143,7 +186,16 @@ function actualizarFormulario() {
   document.getElementById('param-atr').value = PARAMETROS.atrMinimo;
   document.getElementById('param-reanclaje').value = PARAMETROS.umbralReanclaje;
   document.getElementById('param-ema20ema50').value = PARAMETROS.emaEma50Minimo;
+  document.getElementById('param-ema20ema50Ag').value = PARAMETROS.emaEma50MinimoAg;
    document.getElementById('cierre-agotamiento').checked = PARAMETROS.cierreAgotamiento;
+   document.getElementById('cantidad-velas').value = PARAMETROS.cantidadVelas;
+   document.getElementById('obv_Divisor').value = PARAMETROS.obvDivisor;
+   document.getElementById('oi_Divisor').value = PARAMETROS.oiDivisor;
+   document.getElementById('rsi_Divisor').value = PARAMETROS.rsiDivisor;
+   document.getElementById('posicion_bb_Divisor').value = PARAMETROS.posicionbbDivisor;
+   document.getElementById('param-confianza-Stop').value = PARAMETROS.confianzaMinimaStop;
+   document.getElementById('velas_Futuras').value = PARAMETROS.velasFuturas;
+   document.getElementById('param-k-ema').value = PARAMETROS.kema20;
   document.getElementById('takeProfit').value = PARAMETROS.tp;
   document.getElementById('stopLoss').value = PARAMETROS.sl;
 }
@@ -160,7 +212,16 @@ function guardarParametros() {
     atrMinimo: parseFloat(document.getElementById('param-atr').value),
     umbralReanclaje: parseFloat(document.getElementById('param-reanclaje').value),
     emaEma50Minimo: parseFloat(document.getElementById('param-ema20ema50').value),
+     emaEma50MinimoAg: parseFloat(document.getElementById('param-ema20ema50Ag').value),
     cierreAgotamiento : document.getElementById('cierre-agotamiento').checked,
+    cantidadVelas : parseInt(document.getElementById('cantidad-velas').value) || 55,
+     obvDivisor : parseInt(document.getElementById('obv_Divisor').value) || 1000000000,
+     oiDivisor : parseInt(document.getElementById('oi_Divisor').value) || 1000000,
+     rsiDivisor : parseInt(document.getElementById('rsi_Divisor').value) || 100,
+     posicionbbDivisor: parseInt(document.getElementById('posicion_bb_Divisor').value) || 1.0 ,
+    confianzaMinimaStop: parseFloat(document.getElementById('param-confianza-Stop').value) || 0.54 ,
+    velasFuturas: parseInt(document.getElementById('velas_Futuras').value) || 3,
+    kema20: parseInt(document.getElementById('param-k-ema').value) || 80,
     tp: parseFloat(document.getElementById('takeProfit').value),
     sl: parseFloat(document.getElementById('stopLoss').value)
   };
@@ -191,6 +252,18 @@ function cargarParametrosGuardados() {
   }
 }
 
+
+
+// Al cargar la página
+PARAMETROS.requiereCruceEMA = localStorage.getItem('requiereCruceEMA') !== 'false';
+
+document.getElementById('param-requiere-cruce-ema').checked = PARAMETROS.requiereCruceEMA;
+
+// Al cambiar el checkbox
+document.getElementById('param-requiere-cruce-ema').addEventListener('change', (e) => {
+  PARAMETROS.requiereCruceEMA = e.target.checked;
+  localStorage.setItem('requiereCruceEMA', PARAMETROS.requiereCruceEMA);
+});
 // Inicializar al cargar la página
 document.addEventListener('DOMContentLoaded', () => {
   cargarParametrosGuardados();
@@ -203,23 +276,11 @@ function getParametro(key) {
 
 
 
-
-
-
-
 // Función para forzar dirección manual
 function forzarDireccion(direccion) {
   DIRECCION_MANUAL = direccion;
   console.log('🎯 Dirección forzada:', direccion);
 }
-
-
-
-
-
-
-
-
 
 
 
@@ -287,6 +348,15 @@ if (!window.configEstadisticasIA) {
 let ultimaNotifGauss = 0;
 const INTERVALO_NOTIF = 15 * 60 * 1000; // 10 minutos
 
+// ✅ Al reconectar WebSocket, verificar posiciones reales en Binance
+function verificarPosicionesAlReconectar() {
+  Object.entries(window.estadoPosiciones || {}).forEach(([key, estado]) => {
+    if (estado.estado === 'CERRANDO') {
+      // Posición en estado ambiguo → verificar en Binance
+      setTimeout(() => verificarPosicionActual(estado.symbol), 2000);
+    }
+  });
+}
 
 function iniciarRefrescoPosiciones() {
   if (intervaloActualizacionPosiciones) return; // Ya activo
@@ -768,7 +838,7 @@ async function obtenerDatos(symbol , interval = PARAMETROS.timeframe, limit = 60
 
 // === ENTRENAMIENTO: OBTENER DATOS HISTÓRICOS EXTENSOS ===
 // Esta función descarga una gran cantidad de velas (klines) para entrenamiento
-// === ENTRENAMIENTO: OBTENER DATOS HISTÓRICOS EXTENSOS (CORREGIDA) ===
+// === ENTRENAMIENTO: ev DATOS HISTÓRICOS EXTENSOS (CORREGIDA) ===
 // Esta función descarga una gran cantidad de velas (klines) para entrenamiento
 // Maneja la limitación de la API de Binance (máx 1000 velas por llamada) realizando múltiples llamadas si es necesario.
 // Asegura que use BINANCE_MAINNET_URL para obtener klines.
@@ -855,13 +925,39 @@ async function obtenerDatosHistoricos(symbol, interval, totalLimit) {
 // Esta función toma klines históricos y prepara pares (features, label) para entrenamiento.
 // La label indica si el precio cierra más alto o más bajo después de N velas.
 
+// Agregar manejo de errores más detallado
+// Pega primero tu función (si no está ya definida)
+async function obtenerOpenInterest(symbol = 'SOLUSDT') {
+  try {
+    // Llamada DIRECTA a Binance (sin pasar por tu backend)
+    const response = await fetch(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${symbol}`);
+    if (!response.ok) {
+      console.error('❌ Error en API pública de Binance:', response.status, response.statusText);
+      return 0;
+    }
+    const data = await response.json();
+    const oi = parseFloat(data.openInterest);
+    console.log('✅ Open Interest (Binance directo):', oi);
+    return oi || 0;
+  } catch (err) {
+    console.error('❌ Error al obtener OI directo:', err.message);
+    return 0;
+  }
+}
+
+// Luego ejecuta ESTO (con await dentro de una IIFE):
+(async () => {
+  const oi = await obtenerOpenInterest('SOLUSDT');
+//  console.log('🔍 Valor usable de OI:', oi);
+})();
+
 
 // === ENTRENAMIENTO: PREPARAR DATOS CON ETIQUETAS (V7 — Balanced, ATR-normalizado, 3 velas) ===
- const VELAS_FUTURAS = 3; 
-function prepararDatosConEtiquetas(klines) {
+ const VELAS_FUTURAS = PARAMETROS.velasFuturas ; 
+function prepararDatosConEtiquetas(klines, openInterest = 9473536.95 ) {
  // const featuresList = [];
   //const labelsList = [];
-
+  
   const closes = klines.map(k => k.close);
   const volumes = klines.map(k => k.volume);
   const rsiArr = calcularRSI(closes, 14);
@@ -875,8 +971,8 @@ function prepararDatosConEtiquetas(klines) {
   const desfaseRsi = 13, desfaseEma = 19, desfaseMacd = 33,
         desfaseBb = 19, desfaseAtr = 13, desfaseAdx = 27, desfaseObv = 0;
   const maxDesfase = Math.max(desfaseRsi, desfaseEma, desfaseMacd, desfaseBb, desfaseAtr, desfaseAdx, desfaseObv, 10);
-  const startIndex = Math.max(maxDesfase, VELAS_FUTURAS);
-  const endIndex = klines.length - VELAS_FUTURAS;
+  const startIndex = Math.max(maxDesfase, PARAMETROS.velasFuturas);
+  const endIndex = klines.length - PARAMETROS.velasFuturas;
 
   if (startIndex >= endIndex) {
     console.error(`[Entrenamiento] No hay suficientes datos: ${klines.length} velas → usable: ${endIndex - startIndex}`);
@@ -897,7 +993,7 @@ function prepararDatosConEtiquetas(klines) {
     const adxActual = adxArr[i - desfaseAdx] || 0;
     const obvActual = obvArr[i - desfaseObv] || 0;
     const precioActual = closes[i];
-    const precioFuturo = closes[i + VELAS_FUTURAS];
+    const precioFuturo = closes[i + PARAMETROS.velasFuturas];
     const retorno = (precioFuturo - precioActual) / precioActual;
     const retornoNormalizado = retorno / (atrActual / precioActual);
 
@@ -912,25 +1008,27 @@ function prepararDatosConEtiquetas(klines) {
     const posicionBB = anchoBB > 0 ? (precioActual - bbInf) / anchoBB : 0.5;
     const anchoBBRelativo = anchoBB / precioActual;
     const atrRelativo = atrActual / precioActual;
-    const obvNormalizado = obvActual / 1e9;
+    const obvNormalizado = obvActual / PARAMETROS.obvDivisor;
 
     const features = [
       ...cambios,
       volumes.slice(i - 10, i).reduce((a, b) => a + b, 0) / 10 / 1e6,
-      rsiActual / 100,
-      precioActual > emaActual ? 1 : 0,
-      rsiActual > 70 ? 1 : 0,
-      rsiActual < 30 ? 1 : 0,
+      rsiActual / PARAMETROS.rsiDivisor,
+      1 / (1 + Math.exp(-PARAMETROS.kema20 * ((precioActual - emaActual) / precioActual))),
+      1 / (1 + Math.exp(-4 * ((rsiActual - 70) / 30))),
+      1 / (1 + Math.exp(-4 * ((30 - rsiActual) / 30))),
       macdActual / 1000,
       signalActual / 1000,
       (macdActual - signalActual) / 1000,
-      posicionBB,
+      posicionBB / PARAMETROS.posicionbbDivisor,
       anchoBBRelativo,
       atrRelativo,
       obvNormalizado,
-      0 / 1e6 // openInterest placeholder
+      openInterest / PARAMETROS.oiDivisor  // openInterest placeholder
     ];
 
+   // console.log('🔍 Valor usable de obvNormalizado funcion preparaDatosEtiquetas', obvNormalizado);
+  //console.log('🔍 Valor usable de openInterest  funcion preparaDatosEtiquetas', openInterest );
     if (features.length === 23) {
       if (etiqueta === 1) {
         muestrasSubida.push(features);
@@ -940,15 +1038,22 @@ function prepararDatosConEtiquetas(klines) {
     }
   }
 
-  // ✅ ✅ ✅ NUEVA LÓGICA: BALANCEAR LAS CLASES
-  const minCount = Math.min(muestrasSubida.length, muestrasBajada.length);
-  const balancedSubida = muestrasSubida.slice(0, minCount);
-  const balancedBajada = muestrasBajada.slice(0, minCount);
+ // 🔧 En prepararDatosConEtiquetas(), REEMPLAZA el bloque de balanceo por esto:
 
-  const featuresList = [...balancedSubida, ...balancedBajada];
-  const labelsList = Array(minCount).fill([1]).concat(Array(minCount).fill([0]));
+// Balanceo con INTERLEAVING (alternar clases para mezclar etiquetas en el tiempo)
+const minCount = Math.min(muestrasSubida.length, muestrasBajada.length);
 
-  console.log(`[Entrenamiento] Muestras balanceadas: SUBIDA=${minCount}, BAJADA=${minCount}, Total=${featuresList.length}`);
+const featuresList = [];
+const labelsList = [];
+
+for (let i = 0; i < minCount; i++) {
+  featuresList.push(muestrasSubida[i]);
+  labelsList.push([1]);
+  featuresList.push(muestrasBajada[i]);
+  labelsList.push([0]);
+}
+
+console.log(`[Balanceo] Intercaladas: ${minCount} subida + ${minCount} bajada = ${featuresList.length} total`);
 
   if (featuresList.length === 0) return { X: null, y: null };
 
@@ -959,12 +1064,39 @@ function prepararDatosConEtiquetas(klines) {
 }
 
 
-async function obtenerOpenInterest(symbol ) {
-  const res = await fetch(`/api/binance/futures/open-interest?symbol=${symbol}`);
-  if (!res.ok) return 0;
-  const data = await res.json();
-  return data.openInterest || 0;
+// Agregar manejo de errores más detallado
+// Pega primero tu función (si no está ya definida)
+async function obtenerOpenInterest(symbol = 'SOLUSDT') {
+  try {
+    // Llamada DIRECTA a Binance (sin pasar por tu backend)
+    const response = await fetch(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${symbol}`);
+    if (!response.ok) {
+      console.error('❌ Error en API pública de Binance:', response.status, response.statusText);
+      return 0;
+    }
+    const data = await response.json();
+    const oi = parseFloat(data.openInterest);
+  //  console.log('✅ Open Interest (Binance directo):', oi);
+    return oi || 0;
+  } catch (err) {
+    console.error('❌ Error al obtener OI directo:', err.message);
+    return 0;
+  }
 }
+
+// Luego ejecuta ESTO (con await dentro de una IIFE):
+(async () => {
+  const oi = await obtenerOpenInterest('SOLUSDT');
+//  console.log('🔍 Valor usable de OI:', oi);
+})();
+
+
+//fetch('/api/binance/futures/open-interest?symbol=SOLUSDT')
+ // .then(res => res.json())
+ // .then(data => console.log('Open Interest:', data))
+ // .catch(err => console.error('Error:', err));
+
+
 
 // === INDICADORES TÉCNICOS ===
 
@@ -1035,7 +1167,42 @@ function calcularOBV(klines) {
     obv.push(obv[i - 1] + (delta > 0 ? volume : delta < 0 ? -volume : 0));
   }
   return obv;
+
 }
+
+// ✅ Inicialización (llamar una vez después de cargar velas históricas)
+async function inicializarOBV(symbol, interval) {
+  if (obvValues.length > 0) return;
+  
+  const resp = await fetch(
+    `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=500`
+  );
+  const klines = await resp.json();
+  obvValues = calcularOBV(klines);  // tu función actual ✅
+  console.log(`✅ OBV inicializado: ${obvValues[obvValues.length - 1].toLocaleString()}`);
+}
+
+
+
+
+// ✅ Actualización (en callback de WebSocket)
+function actualizarOBVIncremental(nuevaVela, velaAnterior) {
+  if (obvValues.length === 0) return;
+  
+  const close = parseFloat(nuevaVela.c || nuevaVela.close);
+  const prevClose = parseFloat(velaAnterior.c || velaAnterior.close);
+  const volume = parseFloat(nuevaVela.v || nuevaVela.volume);
+  const ultimo = obvValues[obvValues.length - 1];
+  
+  let nuevo = ultimo;
+  if (close > prevClose) nuevo += volume;
+  else if (close < prevClose) nuevo -= volume;
+  
+  obvValues.push(nuevo);
+  if (obvValues.length > 500) obvValues.shift(); // mantener buffer
+}
+
+
 
 function calcularADX(klines, period = 14) {
   if (!Array.isArray(klines) || klines.length < period + 10) return [];
@@ -1142,7 +1309,10 @@ async function crearModelo() {
   return model;
 }
 
-function prepararDatosParaIA(klines, openInterest = 0) {
+function prepararDatosParaIA(klines, openInterest ) {
+
+  //console.log('🔍 Valor usable de openInterest  prepararDatosParaIA', openInterest );
+
   const closes = klines.map(k => k.close);
   const volumes = klines.map(k => k.volume);
   const rsi = calcularRSI(closes, 14);
@@ -1158,7 +1328,7 @@ function prepararDatosParaIA(klines, openInterest = 0) {
     const features = [
       ...cambios,
       volumes.slice(i - 10, i).reduce((a, b) => a + b, 0) / 10 / 1e6,
-      (rsi[i] || 50) / 100,
+      (rsi[i] || 50) / PARAMETROS.rsiDivisor,
       closes[i] > (ema[i] || closes[i]) ? 1 : 0,
       (rsi[i] || 50) > 70 ? 1 : 0,
       (rsi[i] || 50) < 30 ? 1 : 0,
@@ -1168,8 +1338,8 @@ function prepararDatosParaIA(klines, openInterest = 0) {
       ((closes[i] - (bbInferior[i] || closes[i])) / ((bbSuperior[i] || closes[i]) - (bbInferior[i] || closes[i])) || 0.5),
       ((bbSuperior[i] || closes[i]) - (bbInferior[i] || closes[i])) / closes[i],
       (atr[i] || 0) / closes[i],
-      (obv[i] || 0) / 1e9,
-      openInterest / 1e6
+      (obv[i] || 0) / PARAMETROS.obvDivisor,
+      openInterest / PARAMETROS.oiDivisor
     ];
     const futuro = closes[i + 1];
     X.push(features);
@@ -1178,202 +1348,236 @@ function prepararDatosParaIA(klines, openInterest = 0) {
   return { X: tf.tensor2d(X), y: tf.tensor2d(y, [y.length, 1]) };
 }
 
+
 // === ENTRENAMIENTO: MULTI-SÍMBOLO (3+), 11m, 15k velas, portable ===
 async function entrenarRed() {
 
-  // Definir símbolos a usar para entrenamiento
+ console.log('🔄 Iniciando entrenamiento (forzando backend CPU)...');
+  
+  // ✅ === PASO 1: FORZAR BACKEND CPU (ANTES DE CUALQUIER OPERACIÓN TF.js) ===
+  try {
+    // Deshabilitar WebGL completamente para evitar advertencias
+    tf.ENV.set('WEBGL_VERSION', 0);
+    tf.ENV.set('WEBGL_CPU_FORWARD', false);
+    
+    // Forzar backend CPU
+    await tf.setBackend('cpu');
+    
+    // Verificar que CPU está activo
+    const backendActivo = tf.getBackend();
+    if (backendActivo !== 'cpu') {
+      throw new Error(`Fallback fallido: backend activo es "${backendActivo}" en lugar de "cpu"`);
+    }
+    
+    console.log(`✅ TensorFlow.js inicializado en CPU. Versión: ${tf.version.tfjs}`);
+  } catch (error) {
+    console.error('❌ Error inicializando CPU:', error.message);
+    alert('Error crítico: No se pudo inicializar TensorFlow.js en modo CPU. Usa Microsoft Edge.');
+    return null;
+  }
+  
+
+
+
+  // Configuración
   const SIMBOLOS_ENTRENAMIENTO = ['SOLUSDT'];
-  const INTERVALO = PARAMETROS.timeframe; //  15m
-  const LIMITE_DATOS = PARAMETROS.velasEntrenamiento; // Ajusta este número. Por ejemplo, 15000 velas de 4h por símbolo
-  const VELAS_FUTURAS = 3;
+  const INTERVALO = PARAMETROS.timeframe;
+  const LIMITE_DATOS = PARAMETROS.velasEntrenamiento;
+  const VELAS_FUTURAS = PARAMETROS.velasFuturas;
   const EPOCAS = 50;
   const BATCH_SIZE = 32;
   const estadoEl = document.getElementById('estado');
+  
   if (!estadoEl) {
     console.error("❌ Elemento de estado no encontrado.");
-    return; // O manejarlo como prefieras
+    return;
   }
-
-  estadoEl.textContent = `📥 Descargando datos de ${SIMBOLOS_ENTRENAMIENTO.join(', ')}... (${INTERVALO})`;
-  estadoEl.style.color = '#2196F3'; // Azul para descarga
 
   try {
     let todosLosFeatures = [];
     let todasLasLabels = [];
 
-    // 1. Descargar y preparar datos para CADA símbolo
+    // 1. Descargar y preparar datos por símbolo
     for (const simbolo of SIMBOLOS_ENTRENAMIENTO) {
-      estadoEl.textContent = `📥 Descargando ${LIMITE_DATOS} velas de ${simbolo} (${INTERVALO})...`;
-      console.log(`[Entrenamiento MultiSímbolo] Descargando datos de ${simbolo}...`);
-      const klinesHistoricos = await obtenerDatosHistoricos(simbolo, INTERVALO, LIMITE_DATOS); // Asegúrate de tener esta función
+      estadoEl.textContent = `📥 Descargando ${LIMITE_DATOS} velas de ${simbolo}...`;
+      console.log(`[Entrenamiento] Descargando ${simbolo}...`);
+      
+      const klinesHistoricos = await obtenerDatosHistoricos(simbolo, INTERVALO, LIMITE_DATOS);
+      
       if (klinesHistoricos.length < 1000) {
-        throw new Error(`Se necesitan más datos para entrenamiento en ${simbolo} (${klinesHistoricos.length} recibidas, mínimo 1000)`);
+        throw new Error(`Datos insuficientes para ${simbolo}: ${klinesHistoricos.length} < 1000`);
       }
 
-      estadoEl.textContent = `⚙️ Preparando datos de ${simbolo} con etiquetas...`;
-      console.log(`[Entrenamiento MultiSímbolo] Preparando datos de ${simbolo}...`);
-      const { X, y } = prepararDatosConEtiquetas(klinesHistoricos); // Usa la función corregida V2
+      estadoEl.textContent = `⚙️ Preparando datos de ${simbolo}...`;
+      const { X, y } = prepararDatosConEtiquetas(klinesHistoricos);
+      
       if (!X || !y) {
-        throw new Error(`No se generaron datos suficientes o hubo un error en la preparación para ${simbolo}.`);
+        throw new Error(`Error preparando datos para ${simbolo}`);
       }
 
-      // Convertir tensores a arrays JS para concatenarlos fácilmente
-      const featuresArray = X.arraySync();
-      const labelsArray = y.arraySync();
+      // Concatenar arrays (no tensores aún)
+      todosLosFeatures.push(...X.arraySync());
+      todasLasLabels.push(...y.arraySync());
 
-      todosLosFeatures.push(...featuresArray);
-      todasLasLabels.push(...labelsArray);
-
-      // Liberar memoria de los tensores temporales
+      // Liberar memoria temporal
       X.dispose();
       y.dispose();
-
-      console.log(`[Entrenamiento MultiSímbolo] Datos de ${simbolo} agregados. Total acumulado: ${todosLosFeatures.length} muestras.`);
+      
+      console.log(`[Entrenamiento] ${simbolo}: ${todosLosFeatures.length} muestras acumuladas`);
     }
 
     if (todosLosFeatures.length === 0) {
-      throw new Error("No se generaron datos de entrenamiento de ningún símbolo.");
+      throw new Error("No se generaron muestras de entrenamiento");
     }
 
-    estadoEl.textContent = '📊 Concatenando y barajando datos de todos los símbolos...';
-    console.log(`[Entrenamiento MultiSímbolo] Total muestras antes de barajar: ${todosLosFeatures.length}`);
-
-    // 2. Convertir arrays JS de nuevo a tensores y barajarlos JUNTOS
+    // 2. Crear tensores finales
+    console.log(`[Entrenamiento] Total muestras: ${todosLosFeatures.length}`);
     let X_total = tf.tensor2d(todosLosFeatures);
     let y_total = tf.tensor2d(todasLasLabels, [todasLasLabels.length, 1]);
 
-    console.log(`[Entrenamiento MultiSímbolo] Datos concatenados antes de barajar. Shape X: [${X_total.shape}], Shape y: [${y_total.shape}]`);
+    // 3. Split CRONOLÓGICO (sin shuffle) - 80% train (antiguo), 20% val (reciente)
+    const totalSamples = X_total.shape[0];
+    const trainSize = Math.floor(totalSamples * 0.8);
+    const valSize = totalSamples - trainSize;
 
-    // 3. Barajar los datos concatenados (X con y) usando tensores
-    // Creamos un tensor de índices y lo barajamos
-    const numSamples = X_total.shape[0];
-    // tf.util.createShuffledIndices devuelve un TypedArray (Uint32Array)
-    const indicesArray = tf.util.createShuffledIndices(numSamples);
+    const X_train = X_total.slice([0, 0], [trainSize, -1]);
+    const y_train = y_total.slice([0, 0], [trainSize, -1]);
+    const X_val = X_total.slice([trainSize, 0], [valSize, -1]);
+    const y_val = y_total.slice([trainSize, 0], [valSize, -1]);
 
-    // [CORRECCIÓN] Crear el tensor de índices 1D directamente desde el TypedArray
-      // [CORRECCIÓN 2] Asegurar que indicesArray sea un TypedArray y crear el tensor
-    // tf.util.createShuffledIndices debería devolver un Int32Array (TypedArray), pero lo forzamos por si acaso.
-    // Usamos tf.tensor en lugar de tf.tensor1d para mayor control sobre el tipo.
-    const indicesTypedArray = new Int32Array(indicesArray); // <-- Convertimos explícitamente a Int32Array
-    const indicesShuffledTensor = tf.tensor(indicesTypedArray, [indicesTypedArray.length], 'int32'); // <-- Usamos tf.tensor
+    // Liberar tensor original
+    X_total.dispose();
+    y_total.dispose();
 
-    // Usamos gather para reorganizar X e y usando los índices barajados
-    const X_shuffled = X_total.gather(indicesShuffledTensor);
-    const y_shuffled = y_total.gather(indicesShuffledTensor);
+    console.log(`[Entrenamiento] Split: Train=${trainSize} (antiguo), Val=${valSize} (reciente)`);
 
-    // Liberar memoria del tensor de índices barajados *después* de usarlo
-    indicesShuffledTensor.dispose();
+    // === DIAGNÓSTICO: Distribución de etiquetas ===
+    const trainLabels = await y_train.array();
+    const valLabels = await y_val.array();
+    const trainOnes = trainLabels.filter(l => l[0] === 1).length;
+    const valOnes = valLabels.filter(l => l[0] === 1).length;
+    
+    console.log(`🔍 Distribución etiquetas:`);
+    console.log(`   Train: ${(trainOnes/trainSize*100).toFixed(1)}% clase 1`);
+    console.log(`   Val:   ${(valOnes/valSize*100).toFixed(1)}% clase 1`);
+    
+    if (valOnes === 0 || valOnes === valSize) {
+      console.warn(`⚠️ ALERTA: Validación tiene solo UNA clase. Revisa prepararDatosConEtiquetas()`);
+    }
+    // ===========================================
 
-    console.log(`[Entrenamiento MultiSímbolo] Datos concatenados y barajados. Shape X: [${X_shuffled.shape}], Shape y: [${y_shuffled.shape}]`);
-
-    // 4. Dividir en entrenamiento y validación (usando los datos ya barajados)
-    const totalSamples = X_shuffled.shape[0];
-    const trainSize = Math.floor(totalSamples * 0.8); // 80% para entrenamiento
-    const valSize = totalSamples - trainSize; // 20% para validación
-
-    //const X_train = X_shuffled.slice([0, 0], [trainSize, -1]);
-    //const y_train = y_shuffled.slice([0, 0], [trainSize, -1]);
-    const X_train = X_shuffled.slice([0, 0], [totalSamples - valSize, -1]); // Primeros 80% (antiguos)
-    const X_val = X_shuffled.slice([totalSamples - valSize, 0], [valSize, -1]); // Últimos 20% (recientes)
-    const y_train = y_shuffled.slice([0, 0], [totalSamples - valSize, -1]);
-    const y_val = y_shuffled.slice([totalSamples - valSize, 0], [valSize, -1]);
-
-    console.log(`[Entrenamiento MultiSímbolo] División (barajada): Entrenamiento: ${X_train.shape[0]}, Validación: ${X_val.shape[0]}`);
-
-    // 5. Crear modelo (usando la versión con MAYOR Dropout)
+    // 4. Crear y compilar modelo
     estadoEl.textContent = '🧠 Creando modelo...';
-    estadoEl.style.color = '#9C27B0'; // Púrpura para creación
-    modelo = await crearModelo(); // Recrea el modelo (o carga uno existente si implementas eso)
-
-    // 6. Compilar modelo (opcional, crearModelo ya lo hace, pero se puede recompilar si cambian métricas)
+    modelo = await crearModelo();
+    
     modelo.compile({
-      optimizer: 'adam',
-      loss: 'binaryCrossentropy', // Adecuado para clasificación binaria
+      optimizer: tf.train.adam(0.001),
+      loss: 'binaryCrossentropy',
       metrics: ['accuracy']
     });
 
-    console.log(`[Entrenamiento MultiSímbolo] Modelo creado y compilado. Iniciando entrenamiento por ${EPOCAS} épocas...`);
-    estadoEl.textContent = `🧠 Entrenando modelo por ${EPOCAS} épocas...`;
-    estadoEl.style.color = '#4CAF50'; // Verde para entrenamiento activo
-
-    // 7. Entrenar el modelo con datos de entrenamiento y validación
-    // Agregamos EarlyStopping como callback
+    // 5. Entrenar con EarlyStopping
+    estadoEl.textContent = `🧠 Entrenando (${EPOCAS} épocas máx)...`;
+    
     const history = await modelo.fit(X_train, y_train, {
       epochs: EPOCAS,
       batchSize: BATCH_SIZE,
       validationData: [X_val, y_val],
-      verbose: 1, // 1 para ver progreso por época en la consola
+      verbose: 0, // Silencioso para no saturar consola
       callbacks: [
-          tf.callbacks.earlyStopping({
-            monitor: 'val_loss', // Monitorea la pérdida en validación
-            patience: 5,        // Detiene si no mejora por 5 épocas consecutivas
-            // restoreBestWeights: true // <-- COMENTADO: No soportado en esta versión de TFJS
-            // onEpochEnd: async (epoch, logs) => {
-            //   // Opcional: Actualizar estado con la época actual y las métricas
-            //   // estadoEntrenamientoEl.textContent = `🧠 Entrenando... Época ${epoch+1}/${epocas} - Loss: ${logs.loss.toFixed(4)}, Val Loss: ${logs.val_loss.toFixed(4)}`;
-            //   // console.log(`[Entrenamiento] Época ${epoch+1}/${epocas} - Loss: ${logs.loss.toFixed(4)}, Val Loss: ${logs.val_loss.toFixed(4)}`);
-            // }
-          })
-          // Puedes agregar más callbacks aquí si es necesario
+        tf.callbacks.earlyStopping({
+          monitor: 'val_loss',
+          patience: 5,
+          verbose: 1
+        })
       ]
     });
 
-    console.log(`[Entrenamiento MultiSímbolo] Entrenamiento finalizado.`);
-    console.log('Historial de entrenamiento:', history.history);
+    console.log(`[Entrenamiento] Finalizado. Épocas reales: ${history.epoch.length}`);
+    console.log('Historial:', history.history);
+    // 6. Evaluar métricas finales
+    estadoEl.textContent = '📊 Evaluando...';
+    
+    const [trainLoss, trainAcc] = await modelo.evaluate(X_train, y_train, { verbose: 0 });
+    const [valLoss, valAcc] = await modelo.evaluate(X_val, y_val, { verbose: 0 });
 
-    // 8. Calcular métricas finales
-    estadoEl.textContent = '📊 Calculando métricas finales...';
-    console.log(`[Entrenamiento MultiSímbolo] Calculando métricas finales...`);
+    const metrics = {
+      trainLoss: (await trainLoss.data())[0],
+      trainAcc: (await trainAcc.data())[0] * 100,
+      valLoss: (await valLoss.data())[0],
+      valAcc: (await valAcc.data())[0] * 100
+    };
 
-    const [trainLoss, trainAcc] = modelo.evaluate(X_train, y_train);
-    const [valLoss, valAcc] = modelo.evaluate(X_val, y_val);
+    console.log(`✅ Métricas Finales:`);
+    console.log(`   Train: Loss=${metrics.trainLoss.toFixed(4)}, Acc=${metrics.trainAcc.toFixed(2)}%`);
+    console.log(`   Val:   Loss=${metrics.valLoss.toFixed(4)}, Acc=${metrics.valAcc.toFixed(2)}%`);
 
-    const trainAccPct = (await trainAcc.data())[0] * 100;
-    const valAccPct = (await valAcc.data())[0] * 100;
-    const trainLossVal = (await trainLoss.data())[0];
-    const valLossVal = (await valLoss.data())[0];
 
-    console.log(`[Entrenamiento MultiSímbolo] Métricas Finales - Entrenamiento: Loss: ${trainLossVal.toFixed(4)}, Acc: ${trainAccPct.toFixed(2)}%`);
-    console.log(`[Entrenamiento MultiSímbolo] Métricas Finales - Validación: Loss: ${valLossVal.toFixed(4)}, Acc: ${valAccPct.toFixed(2)}%`);
 
-    // Actualizar estado final con métricas
-    estadoEl.textContent = `✅ Entrenamiento Listo . Val Loss: ${valLossVal.toFixed(4)}, Val Acc: ${valAccPct.toFixed(2)}%`;
-    estadoEl.style.color = trainAccPct >= 55 && valAccPct >= 55 ? '#4CAF50' : '#FF9800'; // Verde si >55%, naranja si no
-
-    // 9. Limpiar tensores para liberar memoria
-    X_total.dispose();
-    y_total.dispose();
-    X_shuffled.dispose();
-    y_shuffled.dispose();
-    X_train.dispose();
-    y_train.dispose();
-    X_val.dispose();
-    y_val.dispose();
-
-    console.log(`[Entrenamiento MultiSímbolo] Memoria liberada.`);
-
-  } catch (err) {
-    console.error('❌ Error en entrenarRed (MultiSímbolo):', err);
-    // Actualizar estado con el error
-    const estadoEntrenamientoEl = document.getElementById('estado');
-    if (estadoEntrenamientoEl) {
-        estadoEntrenamientoEl.textContent = `❌ Error entrenando: ${err.message}`;
-        estadoEntrenamientoEl.style.color = '#ef5350'; // Color rojo para error
-    } else {
-        // Si no se encuentra el elemento específico, podrías usar el estado general
-        document.getElementById('estado').textContent = `❌ Error entrenando: ${err.message}`;
-    }
+ // === TEST: ¿El modelo aprendió la relación inversa? ===
+if (metrics.valAcc < 50) {
+  const invertedValAcc = 100 - metrics.valAcc;
+  const invertedTrainAcc = 100 - metrics.trainAcc;
+  
+ // console.log(`\n🔄 TEST de inversión:`);
+ // console.log(`   Si inviertes las predicciones:`);
+ // console.log(`   Train Acc: ${metrics.trainAcc.toFixed(2)}% → ${invertedTrainAcc.toFixed(2)}%`);
+ // console.log(`   Val Acc:   ${metrics.valAcc.toFixed(2)}% → ${invertedValAcc.toFixed(2)}%`);
+  
+  if (invertedValAcc > 52) {
+    console.warn(`⚠️ ALERTA: Tu modelo funciona MEJOR invirtiendo señales.`);
+    console.warn(`   Solución: en live trading, usa señal = 1 - modelo.predict()`);
   }
 }
+// ===========================================
+
+  //estadoEl.style.color = trainAccPct >= 55 && valAccPct >= 55 ? '#4CAF50' : '#FF9800'; // Verde si >55%, naranja si no
+
+    // 7. Actualizar UI
+    const color = (metrics.valAcc >= 55 && metrics.trainAcc >= 55 && metrics.valLoss >= 0.55) 
+      ? '#4CAF50'  // Verde: realista
+      : '#FF9800'; // Naranja: revisar
+    estadoEl.textContent = `✅ Listo | Val Acc: ${metrics.valAcc.toFixed(2)}% | Val Loss: ${metrics.valLoss.toFixed(4)}`;
+    estadoEl.style.color = color;
+
+    // 8. Liberar memoria
+    X_train.dispose(); y_train.dispose();
+    X_val.dispose(); y_val.dispose();
+    trainLoss.dispose(); trainAcc.dispose();
+    valLoss.dispose(); valAcc.dispose();
+
+    return metrics; // Retornar para uso externo si se necesita
+
+  } catch (err) {
+    console.error('❌ Error en entrenarRed:', err);
+    if (estadoEl) {
+      estadoEl.textContent = `❌ Error: ${err.message}`;
+      estadoEl.style.color = '#ef5350';
+    }
+    throw err;
+  }
+}
+
+
+
 window._entrenarRed = entrenarRed;
 
 
-async function predecirprueba(ultimosPrecios, ultimosVolumenes, rsiActual, emaActual, macdActual, signalActual, posicionBB, anchoBB, atrActual, obvActual, precioActual, openInterest = 0) {
+
+
+
+
+
+async function predecir(ultimosPrecios, ultimosVolumenes, rsiActual, emaActual, macdActual, signalActual, posicionBB, anchoBB, atrActual, obvActual, precioActual, openInterest ) {
   if (!modelo) {
     console.warn('[PRED] Modelo no cargado');
     return null;
   }
 
+ //  console.log("🔍 Dentro de predecir → obvActual:", obvActual);
+  // console.log("🔍 Dentro de predecir → openInterest:", openInterest);
+
+  
   // Validación mínima
   if (ultimosPrecios.length < 10 || ultimosVolumenes.length < 10) {
     console.warn('[PRED] Datos insuficientes para predecir');
@@ -1384,17 +1588,20 @@ async function predecirprueba(ultimosPrecios, ultimosVolumenes, rsiActual, emaAc
   const cambios = ultimos10.map((p, idx) => idx === 0 ? 0 : (p - ultimos10[idx - 1]) / ultimos10[idx - 1]);
 
   const volumenPromedio = ultimosVolumenes.slice(-10).reduce((a, b) => a + b, 0) / 10 / 1e6;
-  const rsiNorm = rsiActual / 100;
-  const precioSobreEMA = precioActual > emaActual ? 1 : 0;
-  const rsiSobreComprado = rsiActual > 70 ? 1 : 0;
-  const rsiSobreVendido = rsiActual < 30 ? 1 : 0;
+  const rsiNorm = rsiActual / PARAMETROS.rsiDivisor;
+  const precioSobreEMA = 1 / (1 + Math.exp(-PARAMETROS.kema20* ((precioActual - emaActual) / precioActual)));    
+  const rsiSobreComprado =  1 / (1 + Math.exp(-4 * ((rsiActual - 70) / 30))); 
+  const rsiSobreVendido =  1 / (1 + Math.exp(-4 * ((30 - rsiActual) / 30)));  
   const macdNorm = macdActual / 1000;
   const signalNorm = (signalActual || 0) / 1000;
   const histogramaNorm = (macdActual - signalActual) / 1000;
-  const anchoBBRel = anchoBB / precioActual;
+  const anchoBBRel = (anchoBB / precioActual) / PARAMETROS.posicionbbDivisor;
   const atrRel = atrActual / precioActual;
-  const obvNorm = obvActual / 1e9;
-  const oiNorm = openInterest / 1e6;
+  const obvNorm = obvActual ;      // porque ya es obvNorm
+  const oiNorm = openInterest ;    // porque ya es oiNorm
+
+      console.log("🔍 [DEBUG predecir] obvNorm  recibido:", obvNorm );
+   // console.log("🔍 [DEBUG predecir] oiNorm recibido:", oiNorm );
 
   const features = [
     ...cambios,
@@ -1413,7 +1620,11 @@ async function predecirprueba(ultimosPrecios, ultimosVolumenes, rsiActual, emaAc
     oiNorm
   ];
 
-  // 🔍 DIAGNÓSTICO: imprimir features con etiquetas
+//console.log("precioSobreEMA:", precioSobreEMA.toFixed(2)); // debe ser ~0.3-0.7, no 0/1
+//console.log("rsiSobreComprado:", rsiSobreComprado.toFixed(2)); // debe ser ~0.3-0.7
+//console.log("rsiSobrevendido:", rsiSobreVendido.toFixed(2)); // debe ser ~0.3-0.7
+
+// 🔍 DIAGNÓSTICO: imprimir features con etiquetas
   if (features.length === 23) {
     console.table({
       'cambio_p0': cambios[0],
@@ -1449,8 +1660,9 @@ async function predecirprueba(ultimosPrecios, ultimosVolumenes, rsiActual, emaAc
     input.dispose();
     pred.dispose();
 
-    console.log(`✅ Predicción RAW: ${valor[0].toFixed(4)} | Confianza: ${(valor[0] > 0.5 ? valor[0] : 1 - valor[0]).toFixed(4)}`);
-    return valor[0];
+   console.log(`✅ Predicción RAW: ${valor[0].toFixed(4)} | Confianza: ${(valor[0] > 0.5 ? valor[0] : 1 - valor[0]).toFixed(4)}`);
+      return valor[0];
+
   } else {
     console.error(`❌ [PRED] Número incorrecto de features: ${features.length}`, features);
     return null;
@@ -1459,7 +1671,7 @@ async function predecirprueba(ultimosPrecios, ultimosVolumenes, rsiActual, emaAc
 
 
 
-async function predecir(ultimosPrecios, ultimosVolumenes, rsiActual, emaActual, macdActual, signalActual, posicionBB, anchoBB, atrActual, obvActual, precioActual, openInterest = 0) {
+async function predecirprueba(ultimosPrecios, ultimosVolumenes, rsiActual, emaActual, macdActual, signalActual, posicionBB, anchoBB, atrActual, obvActual, precioActual, openInterest=0) {
   if (!modelo) return null;
 
   const ultimos10 = ultimosPrecios.slice(-10);
@@ -1471,18 +1683,18 @@ async function predecir(ultimosPrecios, ultimosVolumenes, rsiActual, emaActual, 
   const features = [
     ...cambios,
     ultimosVolumenes.slice(-10).reduce((a, b) => a + b, 0) / 10 / 1e6,
-    rsiActual / 100,
-    precioActual > emaActual ? 1 : 0,
+    rsiActual / PARAMETROS.rsiDivisor,
+     precioActual > emaActual ? 1 : 0,
     rsiActual > 70 ? 1 : 0,
     rsiActual < 30 ? 1 : 0,
     macdActual / 1000,
     (signalActual || 0) / 1000,
     (macdActual - signalActual) / 1000,
-    posicionBB,
+    posicionBB / PARAMETROS.posicionbbDivisor,
     anchoBB / precioActual,
     atrActual / precioActual,
-    obvActual / 1e9,// ✅ ¡Usar esta variable, no obvActual / 1e9!  ,para testnet, en Maint se devuelve el cambio/se elimina 0bv=0    obvActual / 1e9,
-    openInterest / 1e6
+    obvActual / 1e6,//
+    openInterest / 1e7
   ];
 
   if (features.length !== 23) {
@@ -1529,7 +1741,7 @@ function registrarResultadoIA(prediccion, resultado) {
   document.getElementById('aciertos-predicciones').textContent = window.configEstadisticasIA.aciertos; // ← NUEVO
   const precision = (window.configEstadisticasIA.aciertos / window.configEstadisticasIA.total * 100).toFixed(1);
   document.getElementById('precision-actual').textContent = `${precision}%`; console.log(`Progureso -Prediccion : progreso-predicciones`);
-  console.log(`Prediccion-Actual : precision-actual`);
+  //console.log(`Prediccion-Actual : precision-actual`);
 
 
   // ¿Alcanzó el objetivo?
@@ -2264,7 +2476,7 @@ async function cerrarParcial(symbol, positionSide, sizeParcial, motivo) {
       // Fallback: estimar fees basado en el valor nominal de la operación cerrada
       const valorNominalCierre = sizeParcial * precioSalida;
       feesTotales = valorNominalCierre * 0.0005; // 0.05% por lado (taker) - Ajustar si es maker
-      console.log(`⚠️ Usando fee estimado para cierre parcial: $${feesTotales.toFixed(4)}`);
+     // console.log(`⚠️ Usando fee estimado para cierre parcial: $${feesTotales.toFixed(4)}`);
     }
 
     // ✅ 5. Calcular PnL NETA REAL
@@ -2349,7 +2561,7 @@ async function cerrarPosicion(symbol, positionSide = 'BOTH', motivo = 'Manual') 
         // Fallback: estimar fees basado en el valor nominal de la operación cerrada
         const valorNominalCierre = cantidad * precioSalida;
         feesTotales = valorNominalCierre * 0.0005; // 0.05% por lado (taker) - Ajustar si es maker
-        console.log(`⚠️ Usando fee estimado para cierre total: $${feesTotales.toFixed(4)}`);
+       // console.log(`⚠️ Usando fee estimado para cierre total: $${feesTotales.toFixed(4)}`);
     }
 
     // ✅ 7. Calcular PnL BRUTA REAL (sin duplicar apalancamiento)
@@ -2434,7 +2646,7 @@ async function cerrarPosicion(symbol, positionSide = 'BOTH', motivo = 'Manual') 
     if (estadoEl) estadoEl.textContent = msg;
   }
   
-  puntosAnclaje={} 
+    puntosAnclaje={} 
    
 }
 
@@ -2506,7 +2718,7 @@ async function actualizarPosicionesAbiertas() {
 // 🔥 APERTURA: IA ↔ Cruce con prioridad a confirmaciones pendientes
 // ───────────────────────────────────────
 function evaluarAperturaReversion(simbolo, prediccionRaw, indicadores, historialVelas) {
-  console.log("🔍 [APERTURA] Nueva vela en Reversion | IA:", prediccionRaw, "MACD último:", indicadores.macdLine.slice(-4), "Signal último:", indicadores.signalLine.slice(-4));
+//  console.log("🔍 [APERTURA] Nueva vela en Reversion | IA:", prediccionRaw, "MACD último:", indicadores.macdLine.slice(-4), "Signal último:", indicadores.signalLine.slice(-4));
  
   // Ejemplo: al activar Modo Mercado, desactivar Gauss y Reversión
   document.getElementById('modo-reversion-activo')?.addEventListener('change', (e) => {
@@ -2571,7 +2783,7 @@ function evaluarAperturaReversion(simbolo, prediccionRaw, indicadores, historial
     const iaConfirma = esLongConf 
       ? (prediccionRaw >= UMBRAL_IA) 
       : (prediccionRaw <= (1 - UMBRAL_IA));
-     console.log(`🔍 [CONFIRMACIÓN IA] Vela: ${historialVelas.length} | IA: ${(prediccionRaw*100).toFixed(1)}% | Signal: ${signalActual.toFixed(1)} | ADX: ${adxActual.toFixed(1)} | RSI: ${rsiActual.toFixed(1)}`);
+    // console.log(`🔍 [CONFIRMACIÓN IA] Vela: ${historialVelas.length} | IA: ${(prediccionRaw*100).toFixed(1)}% | Signal: ${signalActual.toFixed(1)} | ADX: ${adxActual.toFixed(1)} | RSI: ${rsiActual.toFixed(1)}`);
 
 
     // ✅ Validar que la zona ACTUAL coincida con la dirección del cruce pendiente
@@ -2593,11 +2805,11 @@ function evaluarAperturaReversion(simbolo, prediccionRaw, indicadores, historial
   if (iaPend && 
       iaPend.simbolo === simbolo && 
       historialVelas.length === iaPend.velaIndex + 1) {
-      console.log("✅ [CONFIRMACIÓN] IA pendiente de vela", iaPend.velaIndex, "con side", iaPend.side);
+    // console.log("✅ [CONFIRMACIÓN] IA pendiente de vela", iaPend.velaIndex, "con side", iaPend.side);
       
     const esLongConf = iaPend.side === 'BUY';
     const cruceConfirma = esLongConf ? cruceAlcista : cruceBajista;
-      console.log("📊 Cruce válido:", cruceConfirma, "| En zona:", esLongConf, "| Signal actual:", signalActual);
+     // console.log("📊 Cruce válido:", cruceConfirma, "| En zona:", esLongConf, "| Signal actual:", signalActual);
      const enZonaConfirma = esLongConf 
   
       ? (signalActual < UMBRAL_MACD_COMPRA) 
@@ -2620,7 +2832,7 @@ function evaluarAperturaReversion(simbolo, prediccionRaw, indicadores, historial
   if (hayCruce && condicionesTecnicas) {
     const enZonaCompra = cruceAlcista && signalActual < UMBRAL_MACD_COMPRA;
     const enZonaVenta = cruceBajista && signalActual > UMBRAL_MACD_VENTA;
-    console.log(`🔔 [CRUCE DETECTADO] Vela: ${historialVelas.length} | Signal: ${signalActual.toFixed(1)} | Esperando IA en próxima vela...`);
+   // console.log(`🔔 [CRUCE DETECTADO] Vela: ${historialVelas.length} | Signal: ${signalActual.toFixed(1)} | Esperando IA en próxima vela...`);
 
 
     if (enZonaCompra || enZonaVenta) {
@@ -2671,23 +2883,23 @@ function permitirOperacion(side) {
 function ejecutarApertura(side, simbolo, modoAuto, btnOperar, estadoDiv, signalActual) {
 
   // En la sección de confirmación (antes de if (modoAuto))
-  console.log(`[DEBUG] Confirmando apertura: side=${side}, signal=${signalActual}, modoAuto=${modoAuto}`);
-  console.log(`[DEBUG] posicionActual=`, posicionActual);
-  console.log(`[DEBUG] Zona válida: ${side === 'BUY' ? (signalActual < -60) : (signalActual > 60)}`);
+//  console.log(`[DEBUG] Confirmando apertura: side=${side}, signal=${signalActual}, modoAuto=${modoAuto}`);
+ // console.log(`[DEBUG] posicionActual=`, posicionActual);
+  //console.log(`[DEBUG] Zona válida: ${side === 'BUY' ? (signalActual < -60) : (signalActual > 60)}`);
    
    
  if (!permitirOperacion(side)) {
-  console.log(`⚠️ Operación ${side} bloqueada por modo de operación`);
+ // console.log(`⚠️ Operación ${side} bloqueada por modo de operación`);
   return;
   }
 
 
   if (modoAuto) {
     if (ordenEnCurso || posicionActual) {
-       console.log("🛑 Bloqueado: hay posición u orden en curso");
+     //  console.log("🛑 Bloqueado: hay posición u orden en curso");
       if (estadoDiv) estadoDiv.textContent = "🔒 Posición abierta";
     } else {
-      console.log(`✅ [APERTURA AUTOMÁTICA] ${side} | Signal: ${signalActual.toFixed(1)}`);
+      //console.log(`✅ [APERTURA AUTOMÁTICA] ${side} | Signal: ${signalActual.toFixed(1)}`);
       ordenEnCurso = true;
       posicionActual = { side, simbolo };
       abrirPosicionReal(side)
@@ -2704,7 +2916,7 @@ function ejecutarApertura(side, simbolo, modoAuto, btnOperar, estadoDiv, signalA
           alert("⚠️ Ya hay posición abierta.");
           return;
         }
-        console.log(`✅ [APERTURA MANUAL] ${side}`);
+      //  console.log(`✅ [APERTURA MANUAL] ${side}`);
         ordenEnCurso = true;
         posicionActual = { side, simbolo };
         abrirPosicionReal(side)
@@ -2753,7 +2965,7 @@ function evaluarCierreReversion(simbolo, posicionActual, indicadores) {
   const estadoDiv = document.getElementById('estado-reversion');
 
   if (modoAuto) {
-    console.log(`✅ [CIERRE AUTOMÁTICO] ${posicionRev.side} por cruce final`);
+//    console.log(`✅ [CIERRE AUTOMÁTICO] ${posicionRev.side} por cruce final`);
     ordenEnCurso = true;
     const simbolo = document.getElementById('selector-simbolo').value;
     cerrarPosicion(simbolo, posicionActual.positionSide, 'MACD cruce final')
@@ -2768,7 +2980,7 @@ function evaluarCierreReversion(simbolo, posicionActual, indicadores) {
       btnCerrar.style.display = 'inline-block';
       btnCerrar.disabled = false;
       btnCerrar.onclick = () => {
-        console.log(`✅ [CIERRE MANUAL] ${posicionRev.side}`);
+   //     console.log(`✅ [CIERRE MANUAL] ${posicionRev.side}`);
         ordenEnCurso = true;
         const simbolo = document.getElementById('selector-simbolo').value;
         cerrarPosicion(simbolo, posicionActual.positionSide, 'Cierre manual MACD')
@@ -2948,7 +3160,7 @@ function actualizarMonitorMACD() {
   // ✅ EXTRAER VALORES REALES
   const signalActual = signalLine[signalLine.length - 1];
   const macdActual = macdLine[macdLine.length - 1];
-  console.log("📈 [MONITOR] Valor usado para cursor:", signalActual);
+  //console.log("📈 [MONITOR] Valor usado para cursor:", signalActual);
 
   // ✅ FORMATEAR PARA MOSTRAR
   const signalMostrar = parseFloat(signalActual.toFixed(4));
@@ -3005,7 +3217,7 @@ if (signalActual <= -2) {
     estado = '⚪ Zona neutra';
     color = '#90a4ae';
   }
-  console.log("🔍 [MONITOR] Signal usado:", signalActual, "| MACD:", macdActual);
+ // console.log("🔍 [MONITOR] Signal usado:", signalActual, "| MACD:", macdActual);
   estadoEl.textContent = estado;
   estadoEl.style.color = color;
 }
@@ -3311,6 +3523,14 @@ function evaluarCierreInteligente(leverage, entrada, markPrice, simbolo, precioA
     return { cerrar: false, motivo: '' };
   }
   
+
+ // ✅ INICIAR MONITOREO EN TIEMPO REAL (solo una vez por posición)
+ // if (!INTERVALO_CIERRE_REAL) {
+  //  iniciarMonitoreoCierreReal(simbolo, esShort, slPct, tpPct, usarReanclaje);
+ //}
+
+
+
   let precioReferencia = posicionActual.entrada;
   let tipoCierre = 'Estático';
   console.log(`🔍  Precio Actual: $${precioActual.toFixed(4)} |esShort: ${esShort}`);
@@ -3367,18 +3587,21 @@ function evaluarCierreInteligente(leverage, entrada, markPrice, simbolo, precioA
     console.log(motivo);
     const simbolo = document.getElementById('selector-simbolo').value;
     ordenEnCurso = true;
-    cerrarPosicion(simbolo, posicionActual.positionSide,  motivo)
+    cerrarPosicion(simbolo, posicionActual.positionSide,  'CIERRE DINAMICO')
       .finally(() => {
         ordenEnCurso = false;
         limpiarAnclaje(simbolo);
         posicionActual = null; // ✅ Corregido: posiciónActual
         delete window.estadoPosiciones[symbolSideKey];
+
+ // ✅ Detener monitoreo al cerrar
+        if (INTERVALO_CIERRE_REAL) {
+          clearInterval(INTERVALO_CIERRE_REAL);
+          INTERVALO_CIERRE_REAL = null;
+        }
+
       });
   }
-
-
-      
-
 
 
    console.log(`📊 [REANCLAJE] Modo: ${tipoCierre} | Reanclajes: ${puntosAnclaje[simbolo]?.vecesReanclado || 0}`);
@@ -3398,7 +3621,126 @@ function evaluarCierreInteligente(leverage, entrada, markPrice, simbolo, precioA
   return { cerrar, motivo };
 }
 
+// Función interna para monitoreo continuo
+async function iniciarMonitoreoCierreReal(simbolo, esShort, slPct, tpPct, usarReanclaje) {
+   // console.log('🚀 INICIANDO MONITOREO EN TIEMPO REAL');
+  INTERVALO_CIERRE_REAL = setInterval(async () => {
+    //  console.log('🔍 Monitoreando precio real...'); // ← Agrega este log
+    try {
+      if (!posicionActual) {
+        if (INTERVALO_CIERRE_REAL) {
+          clearInterval(INTERVALO_CIERRE_REAL);
+          INTERVALO_CIERRE_REAL = null;
+        }
+        return;
+      }
+      
+      // Obtener precio MARK en tiempo real
+      // Por esta:
+      const simboloActual = document.getElementById('selector-simbolo')?.value || 'SOLUSDT';
+      const response = await fetch(`/api/binance/futures/mark-price?symbol=${simboloActual}`);
+      const data = await response.json();
+      const precioReal = parseFloat(data.markPrice);
+     //  console.log(`📊 Precio real obtenido: $${precioReal}`); // ← Log adicional
+      if (!precioReal) return;
+      
+      // Evaluar cierre con precio real usando tu lógica existente
+      let precioReferencia = posicionActual.entrada;
+      
+      if (usarReanclaje && puntosAnclaje[simbolo]) {
+        const anclajeAnterior = puntosAnclaje[simbolo].anclajeActual;
+        
+        if (esShort) {
+          if (precioReal < anclajeAnterior) {
+            const distancia = ((anclajeAnterior - precioReal) / anclajeAnterior) * 100;
+            if (distancia >= PARAMETROS.umbralReanclaje) {
+              puntosAnclaje[simbolo].anclajeActual = precioReal;
+              puntosAnclaje[simbolo].vecesReanclado++;
+            }
+          }
+        } else {
+          if (precioReal > anclajeAnterior) {
+            const distancia = ((precioReal - anclajeAnterior) / anclajeAnterior) * 100;
+            if (distancia >= PARAMETROS.umbralReanclaje) {
+              puntosAnclaje[simbolo].anclajeActual = precioReal;
+              puntosAnclaje[simbolo].vecesReanclado++;
+            }
+          }
+        }
+        precioReferencia = puntosAnclaje[simbolo].anclajeActual;
+      }
+      
+      // Evaluar SL/TP con precio real
+      let debeCerrar = false;
+      let motivoReal = '';
+      
+      if (esShort) {
+        const slPrecio = precioReferencia * (1 + (slPct / 100));
+        const tpPrecio = precioReferencia * (1 - (tpPct / 100));
+        
+        if (precioReal >= slPrecio) {
+          debeCerrar = true;
+          motivoReal = `🔴 SL Dinámico Real (${slPrecio.toFixed(4)})`;
+        } else if (precioReal <= tpPrecio) {
+          debeCerrar = true;
+          motivoReal = `✅ TP Dinámico Real (${tpPrecio.toFixed(4)})`;
+        }
+      } else {
+        const slPrecio = precioReferencia * (1 - (slPct / 100));
+        const tpPrecio = precioReferencia * (1 + (tpPct / 100));
+        
+        if (precioReal <= slPrecio) {
+          debeCerrar = true;
+          motivoReal = `🔴 SL Dinámico Real (${slPrecio.toFixed(4)})`;
+        } else if (precioReal >= tpPrecio) {
+          debeCerrar = true;
+          motivoReal = `✅ TP Dinámico Real (${tpPrecio.toFixed(4)})`;
+        }
+      }
 
+  if (debeCerrar) {
+  console.log(`🚨 CIERRE INMEDIATO POR PRECIO REAL: ${motivoReal}`);
+  
+  // ✅ 1. MARCAR estado como "cerrando" (protección contra race conditions)
+  const symbolSideKey = `${posicionActual.symbol}_${posicionActual.positionSide}`;
+  window.estadoPosiciones[symbolSideKey].estado = 'CERRANDO';
+  ordenEnCurso = true;
+  
+  // ✅ 2. ENVIAR orden a Binance PRIMERO (sin limpiar nada aún)
+  cerrarPosicion(simbolo, posicionActual.positionSide, motivoReal)
+    .then(() => {
+      // ✅ 3. SOLO SI ÉXITO: limpiar estado local
+      console.log('✅ Posición cerrada exitosamente en Binance');
+      
+      if (INTERVALO_CIERRE_REAL) {
+        clearInterval(INTERVALO_CIERRE_REAL);
+        INTERVALO_CIERRE_REAL = null;
+      }
+      
+      posicionActual = null;
+      delete window.estadoPosiciones[symbolSideKey];
+      limpiarAnclaje(simbolo);
+      ordenEnCurso = false;
+      
+      console.log('🧹 Estado local limpiado tras confirmación de Binance');
+    })
+    .catch(err => {
+      // ❌ 4. SI FALLO: revertir estado "cerrando" → "abierta"
+      console.error('❌ Error al cerrar en Binance:', err.message);
+      
+      window.estadoPosiciones[symbolSideKey].estado = 'ABIERTA';
+      ordenEnCurso = false;
+      
+      // Opcional: notificar al usuario para acción manual
+      alert(`⚠️ Posición NO cerrada en Binance. Verifica manualmente en la app.`);
+    });
+}
+
+    } catch (error) {
+      console.warn('⚠️ Error en monitoreo real:', error.message);
+    }
+  }, 60000); // Cada 60 segundos
+}
 
 function limpiarAnclaje(simbolo) {
   // Eliminar del objeto principal
@@ -3432,6 +3774,8 @@ function procesarNuevaVela(ema20_actual, ema50_actual) {
     historialEMAs.shift(); // Eliminar la más antigua
   }
 }
+
+
 
 
 
@@ -3485,7 +3829,11 @@ document.getElementById('modo-gauss-activo')?.addEventListener('change', (e) => 
    // ─── DIAGNÓSTICO EN CONSOLA ───
 
  // ─── LOG LOCAL + TELEGRAM ───
-const mensajeGauss = `🔍 [GAUSS] Vela-SOL: ${historialVelas.length} | IA: ${(prediccionRaw*100).toFixed(1)}% | ADX: ${adx.toFixed(1)} | ATR: ${atr.toFixed(4)} | EMA20/50: ${deltaEMA.toFixed(4)} (${esAlcista ? '↑' : '↓'}) | MACD: ${macdActual.toFixed(4)} | Signal: ${signalActual.toFixed(4)}`;
+
+const direccionIA = prediccionRaw > 0.5 ? '↑' : '↓';
+const mensajeGauss = `🔍 [GAUSS] Vela-SOL: ${historialVelas.length} | IA: ${direccionIA}${(prediccionRaw*100).toFixed(1)}% | ADX: ${adx.toFixed(1)} | ATR: ${atr.toFixed(4)} | EMA20/50: ${deltaEMA.toFixed(4)} (${esAlcista ? '↑' : '↓'}) | MACD: ${macdActual.toFixed(4)} | Signal: ${signalActual.toFixed(4)}`;
+
+
 
 console.log(mensajeGauss);
 
@@ -3554,11 +3902,11 @@ const arranqueAlcista =
   (prediccionRaw >= PARAMETROS.confianzaMinima) &&
   (adx > PARAMETROS.adxMinimo) &&
   (atr > PARAMETROS.atrMinimo) &&
-  (ema20 > ema50) &&
+  (!PARAMETROS.requiereCruceEMA || ema20 > ema50) &&
   ((ema20 - ema50) / ema50 >= PARAMETROS.emaEma50Minimo) && // >1.5%
 
-  (macdActual > 0) &&
-  (signalActual > 0);
+  (macdActual > 0||macdActual < 0) &&
+  (signalActual > 0||signalActual < 0);
 
 // ─── ZONA 2: AGOTAMIENTO ALCISTA ───
   const agotamientoAlcista = PARAMETROS.cierreAgotamiento ? 
@@ -3572,10 +3920,10 @@ const arranqueBajista =
   (prediccionRaw <= 1 - PARAMETROS.confianzaMinima ) &&
   (adx > PARAMETROS.adxMinimo) &&
   (atr > PARAMETROS.atrMinimo) &&
-  (ema20 < ema50) &&
+  (!PARAMETROS.requiereCruceEMA || ema20 < ema50) &&
   ((ema50 - ema20) / ema50 >= PARAMETROS.emaEma50Minimo) &&
-  (macdActual < 0) &&
-  (signalActual < 0);
+  (macdActual < 0||macdActual > 0) &&
+  (signalActual < 0||signalActual > 0);
 
 // ─── ZONA 2: AGOTAMIENTO BAJISTA ───
   const agotamientoBajista = PARAMETROS.cierreAgotamiento ? 
@@ -3583,16 +3931,65 @@ const arranqueBajista =
     (macdActual > 0) && 
     (signalActual > 0) : false;
 
+
+// ─── DETECCIÓN DE CAMBIO DE SIGNO EN HISTOGRAMA ───
+// Variables globales para tracking (agregar al inicio de tu script si no existen)
+
+
+const histogramaActual = macdActual - signalActual;
+const cambioSignoHistograma = (
+  (window.histogramaAnterior > 0 && histogramaActual <= 0) ||
+  (window.histogramaAnterior < 0 && histogramaActual >= 0)
+);
+
+if (cambioSignoHistograma && posicionActual) {
+  // Determinar tipo de cruce
+  const tipoCruce = histogramaActual >= 0 ? 'ALCISTA' : 'BAJISTA';
+  
+  console.log(`🎯 ALERTA: Cambio de signo en histograma MACD - ${tipoCruce}`);
+  
+  // Enviar notificación a Telegram (solo si hay posición abierta)
+  const simbolo = document.getElementById('selector-simbolo')?.value || 'SOLUSDT';
+  const mensajeTelegram = `🎯 <b>ALERTA HISTOGRAMA MACD</b>\n${simbolo}\nCruce: ${tipoCruce}\nEvaluar cierre manual para máxima ganancia`;
+  
+  if (typeof enviarTelegram === 'function') {
+    enviarTelegram(mensajeTelegram);
+  }
+}
+
+// Actualizar valor anterior para próxima iteración
+window.histogramaAnterior = histogramaActual;
+ 
 const modoAuto = document.querySelector('input[name="modo-gauss"]:checked')?.value === 'auto';
 const btnCerrar = document.getElementById('btn-cerrar-gauss');
   const estadoDiv = document.getElementById('estado-reversion');
 
-// ─── CIERRE: si hay posición abierta y hay agotamiento ───
+// ─── CIERRE: si hay posición abierta o  hay agotamiento o cambio de direccion IA ───
 if (posicionActual && posicionActual.simbolo === simbolo) {
   const esLong = posicionActual.side === 'BUY';
   const debeCerrar = (esLong && agotamientoAlcista) || (!esLong && agotamientoBajista);
+    const confianza = prediccionRaw > 0.5 ? prediccionRaw : 1 - prediccionRaw;
+    const direccionActual = posicionActual.side === 'LONG' ? 'BUY' : 'SELL';
+    const direccionIA = prediccionRaw > 0.5 ? 'BUY' : 'SELL';
+
+if (window.cierrePorInversionIA_Activo) {
+
+  if (direccionIA !== direccionActual  || confianza < PARAMETROS.confianzaMinimaStop ){
+      console.log(`🔄 CIERRE POR INVERSIÓN IA o Confianza baja: ${direccionIA !== direccionActual ? 'Inversión IA' : 'Confianza baja (' + (confianza*100).toFixed(1) + '%)'}`);
+      const symbol = posicionActual.symbol;
+      const positionSide = 'BOTH'; // Asumiendo modo One-Way
+        ordenEnCurso = true;
+          cerrarPosicion(simbolo, 'BOTH', 'CIERRE POR INVERSIÓN O DESCONFIANZA IA ')
+        .finally(() => {
+          posicionActual = null;
+          ordenEnCurso = false;
+        });
+
+}
+}
 
   if (debeCerrar) {
+
     if (modoAuto) {
       console.log(`✅ [GAUSS] Cierre automático por agotamiento`);
       ordenEnCurso = true;
@@ -3623,7 +4020,7 @@ if (posicionActual && posicionActual.simbolo === simbolo) {
   }
 }
 
-// ─── APERTURA: si no hay posición y hay arranque CON ACELERACIÓN ───
+// ─── APERTURA: si no hay posición ,Arranque IA  hay arranque CON ACELERACIÓN ───
 console.log("🔍 [GAUSS] ¿Hay posición guardada?", posicionActual);
 console.log("🔍 [GAUSS] Arranque bajista:", arranqueBajista);
 console.log("🔍 [GAUSS] Arranque alcista:", arranqueAlcista);
@@ -3632,7 +4029,7 @@ console.log("🔍 [GAUSS] Arranque alcista:", arranqueAlcista);
 if (!posicionActual) {
   let nuevaOrden = null;
    let tipoArranque = '';
-  if (arranqueAlcista  && aceleracionAlcista) {
+  if (arranqueAlcista ) {
     
      nuevaOrden = 'BUY';
      tipoArranque = 'alcista';
@@ -3642,7 +4039,7 @@ if (!posicionActual) {
    const mensajeArranque = `🔻 <b>ARRANQUE ALCISTA DETECTADO</b>\nSímbolo: ${simbolo}\nPrecio: $${precioActual}\nConfianza: ${(prediccionRaw*100).toFixed(1)}%\nModo: ${modoAuto ? 'AUTO' : 'MANUAL'}\nAceleración: ✅ VERDADERA`;
   enviarTelegram(mensajeArranque);
 
-  } else if (arranqueBajista && aceleracionBajista) {
+  } else if (arranqueBajista ) {
      nuevaOrden = 'SELL';
      tipoArranque = 'bajista';
      console.log('🔴 [GAUSS] Arranque bajista TEMPRANO detectado');
@@ -3655,17 +4052,17 @@ if (!posicionActual) {
 
 
 // ─── OPCIONAL: Notificar cuando hay arranque pero SIN aceleración ───
-if (arranqueAlcista && !aceleracionAlcista) {
-  console.log('⚠️ [GAUSS] Arranque alcista detectado PERO sin aceleración (entrada rechazada)');
-  const mensajeRechazo = `⚠️ <b>ARRANQUE ALCISTA RECHAZADO</b>\nSímbolo: ${simbolo}\nMotivo: Sin aceleración confirmada\nAceleración: ❌ FALSA`;
-  enviarTelegram(mensajeRechazo);
-}
+//if (arranqueAlcista && !aceleracionAlcista) {
+//  console.log('⚠️ [GAUSS] Arranque alcista detectado PERO sin aceleración (entrada rechazada)');
+//  const mensajeRechazo = `⚠️ <b>ARRANQUE ALCISTA RECHAZADO</b>\nSímbolo: ${simbolo}\nMotivo: Sin aceleración confirmada\nAceleración: ❌ FALSA`;
+//  enviarTelegram(mensajeRechazo);
+//}
 
-if (arranqueBajista && !aceleracionBajista) {
-  console.log('⚠️ [GAUSS] Arranque bajista detectado PERO sin aceleración (entrada rechazada)');
-  const mensajeRechazo = `⚠️ <b>ARRANQUE BAJISTA RECHAZADO</b>\nSímbolo: ${simbolo}\nMotivo: Sin aceleración confirmada\nAceleración: ❌ FALSA`;
-  enviarTelegram(mensajeRechazo);
-}
+//if (arranqueBajista && !aceleracionBajista) {
+ // console.log('⚠️ [GAUSS] Arranque bajista detectado PERO sin aceleración (entrada rechazada)');
+ // const mensajeRechazo = `⚠️ <b>ARRANQUE BAJISTA RECHAZADO</b>\nSímbolo: ${simbolo}\nMotivo: Sin aceleración confirmada\nAceleración: ❌ FALSA`;
+ // enviarTelegram(mensajeRechazo);
+//}
 
 
 
@@ -3715,8 +4112,17 @@ if (arranqueBajista && !aceleracionBajista) {
         btnCerrar.style.display = 'none'; // ocultar cierre (no hay posición)
       }
       const btnAbrir = document.getElementById('btn-abrir-gauss');
+      const btnCancelar = document.getElementById('btn-cancelar-gauss');
       if (btnAbrir) {
         btnAbrir.style.display = 'inline-block';
+        btnCancelar.style.display = 'inline-block';
+         // Función para limpiar los botones
+        const limpiarBotones = () => {
+          btnAbrir.style.display = 'none';
+          btnCancelar.style.display = 'none';
+          ordenEnCurso = false;
+        };
+
         btnAbrir.onclick = () => {
           ordenEnCurso = true;
          // ✅ ENVIAR CONFIRMACIÓN DE EJECUCIÓN MANUAL
@@ -3724,15 +4130,32 @@ if (arranqueBajista && !aceleracionBajista) {
         enviarTelegram(mensajeEjecucion);
           abrirPosicionReal(nuevaOrden)
             .finally(() => {
+              limpiarBotones();
               ordenEnCurso = false;
               btnAbrir.style.display = 'none';
             });
         };
       }
-      if (estadoDiv) estadoDiv.textContent = `🔔 Gauss ${nuevaOrden} detectado. Modo manual.`;
+      // Manejar cancelación
+      if (btnCancelar) {
+        btnCancelar.onclick = () => {
+          if (btnAbrir) btnAbrir.style.display = 'none';
+          btnCancelar.style.display = 'none';
+          ordenEnCurso = false;
+           posicionActual=null;
+            const simbolo = document.getElementById('selector-simbolo').value || 'SOLUSDT';
+            const mensaje = `🚫 <b>APERTURA MANUAL CANCELADA</b>\n${simbolo}`;
+            if (typeof enviarTelegram === 'function') {
+              enviarTelegram(mensaje);
+             
+            }
+          };
+        }
+
+        if (estadoDiv) estadoDiv.textContent = `🔔 Gauss ${nuevaOrden} detectado. Modo manual.`;
+      }
     }
   }
-}
 }
 
 // ─── SISTEMA 1: MODO MERCADO ───
@@ -3760,19 +4183,19 @@ function evaluarModoMercado(
 
 
 // 🔍 DEBUG: imprimir valores reales
-console.log("🔍 [DEBUG] Valores reales antes del if:", {
-  prediccionRaw: prediccionRaw,
-  confianza: confianza,
-  adxActual: adxActual,
-  historialVelasLength: historialVelas.length,
-  ordenEnCurso: ordenEnCurso,
-  tipoOrdenEnCurso: typeof ordenEnCurso
-});
+//console.log("🔍 [DEBUG] Valores reales antes del if:", {
+//  prediccionRaw: prediccionRaw,
+//  confianza: confianza,
+//  adxActual: adxActual,
+//  historialVelasLength: historialVelas.length,
+ // ordenEnCurso: ordenEnCurso,
+ // tipoOrdenEnCurso: typeof ordenEnCurso
+//});
 
 if (prediccionRaw != null && 
     confianza >= PARAMETROS.confianzaMinima && 
     adxActual >= PARAMETROS.adxMinimo && 
-    historialVelas.length >= 55 && 
+    historialVelas.length >= PARAMETROS.cantidadVelas && 
     !ordenEnCurso) {
 
   // 🔍 DEBUG: imprimir valores reales
@@ -3842,7 +4265,7 @@ if (prediccionRaw != null &&
       // 🔍 [DIAGNÓSTICO 4] ¿Cuál condición falló?
       if (prediccionRaw == null) console.log(`❌ Falló: prediccionRaw es null`);
       if (confianza < PARAMETROS.confianzaMinima) console.log(`❌ Falló: confianza baja (${(confianza * 100).toFixed(1)}%)`);
-      if (historialVelas.length < 55) console.log(`❌ Falló: velas insuficientes (${historialVelas.length}/55)`);
+      if (historialVelas.length < PARAMETROS.cantidadVelas) console.log(`❌ Falló: velas insuficientes (${historialVelas.length}/PARAMETROS.cantidadVelas)`);
       if (ordenEnCurso) console.log(`❌ Falló: ordenEnCurso = true`);
     }
   }
@@ -3961,7 +4384,7 @@ function actualizarSemaforo({ adx = 0,emaActual=0,rsiActual=50,atrActual=0.001, 
 
   // ✅ Evaluar condicione0
   const adxOk = adx >= PARAMETROS.adxMinimo;
-  const datosOk = preciosLen >= 55;
+  const datosOk = preciosLen >= PARAMETROS.cantidadVelas;
   const predOk = confianza >= PARAMETROS.confianzaMinima;
   const atrok = atrActual >= PARAMETROS.atrMinimo;
 
@@ -4078,6 +4501,11 @@ ws.onopen = () => {
     estadoEl.textContent = `📡 Conectado. Esperando vela cerrada (${timeframeReal})...`;
     estadoEl.style.color = '#2196F3';
   }
+
+ console.log('🟢 WebSocket reconectado');
+  verificarPosicionesAlReconectar(); // ← Protección extra
+
+
 };
 
   ws.onerror = (error) => {
@@ -4168,7 +4596,7 @@ ws.onmessage = async (event) => {
 
     // ✅ Incrementar contador de velas cerradas
     velasCerradas++; // <-- [CORRECCIÓN] Incrementar aquí, después de agregar correctamente
-    console.log(`📊 Velas cerradas acumuladas: ${velasCerradas}/100`);
+    console.log(`📊 Velas cerradas acumuladas: ${velasCerradas}/PARAMETROS.cantidadVelas`);
     
     
     
@@ -4177,7 +4605,7 @@ ws.onmessage = async (event) => {
 
      //cambio diego
     // === PROCESAR DATOS PARA PREDICCIÓN Y TRADING (cuando hay 100 velas cerradas) ===
-    if (velasCerradas >= 55) { // <-- Asegura que haya al menos 100 velas cerradas para procesar
+    if (velasCerradas >= PARAMETROS.cantidadVelas) { // <-- Asegura que haya al menos 100 velas cerradas para procesar
       console.log('✅ 100 velas recibidas. Procesando datos para IA...');
 
 
@@ -4188,13 +4616,13 @@ ws.onmessage = async (event) => {
       
       //cambio diego
       
-      if (historialVelas.length < 55) {
+      if (historialVelas.length < PARAMETROS.cantidadVelas) {
           console.error("[DIAGNÓSTICO WS] historialVelas tiene menos de 100 elementos.");
           return; // Salir si no hay suficientes datos
       }
        // cambio diego
       // ✅ Obtener últimos 100 precios y volúmenes (de historialVelas con estructura {time, open, high, low, close, volume})
-      const ultimas100 = historialVelas.slice(-100);
+      const ultimas100 = historialVelas.slice(-PARAMETROS.cantidadVelas);
       // [DIAGNÓSTICO] Verificar que slice funciona y hay 100 elementos
       console.log(`[DIAGNÓSTICO WS] ultimas100.length: ${ultimas100.length}`);
       console.log(`[DIAGNÓSTICO WS] Primera vela de ultimas100 (close, volume):`, { close: ultimas100[0].close, volume: ultimas100[0].volume });
@@ -4230,7 +4658,35 @@ ws.onmessage = async (event) => {
       const adxValues = k5m.length >= 20 ? calcularADX(k5m, 14):[];
 
      // const adxValues = calcularADX(ultimas100, 14); // Usar las últimas 100 velas del historial (con estructura correcta)
-      const obvValues = calcularOBV(ultimas100); // Usar las últimas 100 velas del historial (con estructura correcta)
+    //  const obvValues = calcularOBV(ultimas100); // Usar las últimas 100 velas del historial (con estructura correcta)
+     
+  
+     
+     
+     // ❌ ELIMINAR esta línea:
+// const obvValues = calcularOBV(ultimas55);
+
+// ✅ REEMPLAZAR por este bloque (5 líneas):
+if (obvValues.length === 0 && historialVelas.length >= PARAMETROS.cantidadVelas) {
+  const ultimasVelas = historialVelas.slice(-PARAMETROS.cantidadVelas);
+  obvValues = calcularOBV(ultimasVelas);  // ← asigna DIRECTAMENTE (sin "const")
+}
+
+if (obvValues.length > 0 && historialVelas.length >= 2) {
+  const nueva = historialVelas[historialVelas.length - 1];
+  const anterior = historialVelas[historialVelas.length - 2];
+  const close = parseFloat(nueva.c || nueva.close);
+  const prevClose = parseFloat(anterior.c || anterior.close);
+  const volume = parseFloat(nueva.v || nueva.volume);
+  const ultimo = obvValues[obvValues.length - 1];
+  let nuevoOBV = ultimo + (close > prevClose ? volume : close < prevClose ? -volume : 0);
+  obvValues.push(nuevoOBV);
+  if (obvValues.length > 500) obvValues.shift(); // mantener buffer
+}
+
+const obvActual = obvValues.length > 0 ? obvValues[obvValues.length - 1] : 0;
+     
+     
       console.log("[DIAGNÓSTICO WS] Cálculo de indicadores finalizado.");
 
       // [DIAGNÓSTICO] Verificar longitudes y tipos de los arrays de indicadores
@@ -4267,9 +4723,10 @@ ws.onmessage = async (event) => {
       
      // const atrGlobal = atrValues.length > 0 ? (atrValues[atrValues.length - 1] || 0) : 0;
       const adxActual = adxValues.length > 0 ? adxValues[adxValues.length - 1] : 0;
+     
 
 
-      const obvActual = obvValues.length > 0 ? (obvValues[obvValues.length - 1] || 0) : 0;
+
 
       const alcista = e20 > e50;
       const bajista = e20 < e50;
@@ -4281,7 +4738,7 @@ ws.onmessage = async (event) => {
       const posicionBB = anchoBB > 0 ? (ultimoPrecio - bbInf) / anchoBB : 0.5;
       const anchoBBRelativo = anchoBB / ultimoPrecio;
       const atrRelativo = atrGlobal / ultimoPrecio;
-      const obvNormalizado = obvActual / 1e9;
+      const obvNormalizado = obvActual / PARAMETROS.obvDivisor;
 
       // [DIAGNÓSTICO] Calcular cambios para la predicción
       const ultimosPrecios = closes.slice(-10);
@@ -4316,27 +4773,39 @@ ws.onmessage = async (event) => {
         //console.log("📊 Dibujando MACD con", window.indicadores.macdLine.length, "valores");
        // dibujarMACDBinance(window.indicadores.macdLine, window.indicadores.signalLine);
      // }
-       
+       // Luego ejecuta ESTO (con await dentro de una IIFE):
+
+  // Luego ejecuta ESTO (con await dentro de una IIFE):
+
 
         // 👇 ESTE ES EL MOMENTO DE ACTUALIZAR TP/SL EN UI
       // actualizarTPSLenUI(); // ← tu bloque debe estar aquí
 
       // [DIAGNÓSTICO] Construir array de features como lo hace prepararDatosParaIA
+         const obvNorm = obvActual / PARAMETROS.obvDivisor;      // desde tu cálculo local
+        // ✅ BIEN
+      const oiBruto = await obtenerOpenInterest('SOLUSDT'); // → 9525585.71
+      const oiNorm = oiBruto / PARAMETROS.oiDivisor; // → 0.9526
+
+         
+            console.log("🔍 Antes de predecir → obvNorm:", obvNorm);
+            console.log("🔍 Antes de predecir → oiNorm:", oiNorm);
+
       const featuresParaPrediccion = [
           ...cambios, // 10
-          ultimosVolumenes.reduce((a, b) => a + b, 0) / 10 / 1e6, // 1
-          rsiActual / 100, // 2
-          ultimoPrecio > e20 ? 1 : 0, // 3
-          rsiActual > 70 ? 1 : 0, // 4
-          rsiActual < 30 ? 1 : 0, // 5
+          ultimosVolumenes.reduce((a, b) => a + b, 0) / 10 / 1e6,
+          rsiActual / PARAMETROS.rsiDivisor, // 2
+          1 / (1 + Math.exp(-PARAMETROS.kema20 * ((ultimoPrecio - e20) / ultimoPrecio))), // 3    ,
+          1 / (1 + Math.exp(-4 * ((rsiActual - 70) / 30))), // 4
+          1 / (1 + Math.exp(-4 * ((30 - rsiActual) / 30))), // 5
           macdActual / 1000, // 6
           signalActual / 1000, // 7
           (macdActual - signalActual) / 1000, // 8
-          posicionBB, // 9
+          posicionBB / PARAMETROS.posicionbbDivisor, // 9
           anchoBBRelativo, // 10
           atrRelativo, // 11
-          obvNormalizado, // 12
-          0 / 1e6 // 13. openInterest simulado como 0
+          obvNorm, // 12
+           oiNorm     // 13. openInterest simulado como 0
           // Total: 10 + 13 = 23
       ];
 
@@ -4350,6 +4819,8 @@ ws.onmessage = async (event) => {
           return; // Salir si las features no tienen la longitud esperada
       }
 
+      
+      
       // ✅ Hacer predicción
       let prediccionRaw = null;
       try {
@@ -4363,13 +4834,16 @@ ws.onmessage = async (event) => {
               posicionBB,          // 7. Posición en BB (CORREGIDO)
               anchoBB,             // 8. Ancho de BB (CORREGIDO)
               atrGlobal,           // 9. ATR actual (CORREGIDO)
-              obvActual,           // 10. OBV actual (CORREGIDO)
+              obvNorm,           // 10. OBV actual (CORREGIDO)  
               ultimoPrecio,        // 11. Precio actual
-              0                    // 12. Open Interest (simulado como 0)
+               oiNorm // ← ¡Este es el valor real!
           );
            // Agregado por diego
           window.prediccionRaw = prediccionRaw; // ← Ahora sí podrás verlo en consola
           
+
+            console.log("🔍 [DEBUG predecir] obvActual recibido:", obvActual);
+            console.log("🔍 [DEBUG predecir] openInterest recibido:", openInterest);
 
           console.log(`[DIAGNÓSTICO WS] Predicción recibida de predecir(): ${prediccionRaw} (typeof: ${typeof prediccionRaw}, isNaN: ${isNaN(prediccionRaw)})`);
       } catch (errorPredict) {
@@ -4404,6 +4878,8 @@ ws.onmessage = async (event) => {
            } else {
           console.warn('[DIAGNÓSTICO WS] prediccionRaw es null, undefined o NaN. No se actualizará la UI de predicción.');
           }
+
+
 
 
 
@@ -4446,7 +4922,7 @@ ws.onmessage = async (event) => {
       }
 
         const direccion = prediccionRaw > 0.5 ? 'SUBIDA' : 'BAJADA';
-        const VELAS_FUTURAS = 3; // ajusta según tu modelo
+        const VELAS_FUTURAS = PARAMETROS.velasFuturas; // ajusta según tu modelo
         const confianzaMinima = PARAMETROS.confianzaMinima; // 65%
         if (confianza >= confianzaMinima || confianza <= (1 - confianzaMinima)) {
          console.log(`🧠 Predicción fuerte: ${direccion} (${(confianza * 100).toFixed(1)}%)`);
@@ -4956,10 +5432,10 @@ ws.onmessage = async (event) => {
         // === MOSTRAR PROGRESO SI AÚN NO SE ALCANZA EL LÍMITE ===
         const estadoEl = document.getElementById('estado');
         if (estadoEl) {
-          estadoEl.textContent = `📊 Recibidas ${velasCerradas}/55 velas. Esperando...`;
+          estadoEl.textContent = `📊 Recibidas ${velasCerradas}/PARAMETROS.cantidadVelas velas. Esperando...`;
           estadoEl.style.color = '#397272';
         }
-        console.log(`[DEBUG] Recibidas ${velasCerradas}/55 velas. Esperando más datos para procesar.`);
+        console.log(`[DEBUG] Recibidas ${velasCerradas}/PARAMETROS.cantidadVelas velas. Esperando más datos para procesar.`);
       }
 
       // ... (todo tu código de procesamiento de vela, indicadores, predicción, UI, trading) ...
